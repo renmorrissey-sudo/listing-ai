@@ -459,6 +459,17 @@ def resolve_subscribe_gate(user, *, check_stripe: bool = True) -> dict:
         if stripe_gate["state"] == "canceling":
             mapped = "active"
         try:
+            # This direct local sync can beat the Stripe webhook, and a
+            # bypass path may already have synced local state while every
+            # webhook was missed. The durable signup marker makes seeding
+            # here safe; call it even when no local update is needed.
+            _seed_templates_for_successful_signup(
+                user["id"],
+                {
+                    "id": stripe_gate.get("subscription_id"),
+                    "status": mapped,
+                },
+            )
             if user.get("subscription_status") != mapped or (
                 stripe_gate.get("subscription_id")
                 and user.get("subscription_id") != stripe_gate.get("subscription_id")
@@ -474,6 +485,17 @@ def resolve_subscribe_gate(user, *, check_stripe: bool = True) -> dict:
 
     local = _gate_from_local_status(user.get("subscription_status"))
     if local:
+        if local.get("state") == "active" and user.get("id"):
+            try:
+                _seed_templates_for_successful_signup(
+                    user["id"],
+                    {
+                        "id": user.get("subscription_id"),
+                        "status": user.get("subscription_status"),
+                    },
+                )
+            except Exception:
+                logger.exception("Failed seeding templates from local subscribe gate")
         return local
     return allow
 
@@ -678,11 +700,37 @@ def create_billing_portal_session(user, *, return_url: str | None = None):
         return None, "stripe_error", 502
 
 
+def _seed_templates_for_successful_signup(user_id, subscription) -> None:
+    """Seed starter templates when a marked new signup first activates.
+
+    Account creation writes a durable seed-eligibility marker before
+    Checkout. This function is called centrally before subscription
+    fields are applied, so checkout-completed, subscription-created,
+    subscription-updated, invoice-paid, and local Stripe sync paths all
+    behave the same regardless of webhook ordering. Pre-existing
+    tenants have no marker and are never backfilled.
+    """
+    if stripe_status_from_subscription(subscription) not in (
+        "active",
+        "trialing",
+    ):
+        return
+    from harness import templates_db
+
+    if templates_db.signup_seed_pending(user_id):
+        templates_db.seed_signup_templates(user_id)
+
+
 def apply_subscription_to_user(user_id, subscription, *, stripe_customer_id=None):
     """Persist subscription fields from a Stripe Subscription object."""
     fields = extract_subscription_fields(subscription)
     status = fields["status"]
     clear_err = status in ("active", "trialing")
+    # Seed before applying local subscription state. The durable signup
+    # marker (not mutable prior status) decides eligibility, and the
+    # seed insert itself is idempotent, so webhook retries and event
+    # ordering cannot skip or duplicate the starter library.
+    _seed_templates_for_successful_signup(user_id, subscription)
     db.update_user_subscription(
         user_id,
         status,
@@ -1413,13 +1461,15 @@ def handle_stripe_webhook_event(event: dict) -> None:
     if event_type == "customer.subscription.created":
         customer_id = data.get("customer")
         user = db.get_user_by_stripe_customer(customer_id) if customer_id else None
-        if user:
-            apply_subscription_to_user(user["id"], data, stripe_customer_id=customer_id)
-        else:
+        if not user:
             meta = data.get("metadata") or {}
             uid = meta.get("user_id")
             if uid:
-                apply_subscription_to_user(int(uid), data, stripe_customer_id=customer_id)
+                user = db.get_user_by_id(int(uid))
+        if user:
+            apply_subscription_to_user(
+                user["id"], data, stripe_customer_id=customer_id
+            )
         return
 
     if event_type == "customer.subscription.deleted":

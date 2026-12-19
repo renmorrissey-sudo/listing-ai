@@ -28,6 +28,7 @@ from harness.routes import harness_bp
 from social_routes import social_bp
 from calendar_routes import calendar_bp
 from harness.templates_routes import templates_bp
+from harness import templates_db
 from sms_prompts import build_sms_prompt
 from social_content import build_social_content_snapshot
 from sms_provider import (
@@ -805,6 +806,15 @@ def subscribe():
             except stripe.StripeError:
                 logger.exception("Stripe pre-signup subscription check failed")
         user_id = db.create_user(email, auth.hash_password(password))
+        try:
+            # Durable new-signup marker. Templates are inserted only
+            # after the first subscription activates; existing tenants
+            # never receive this marker and are never backfilled.
+            templates_db.mark_signup_seed_eligible(user_id)
+        except Exception:
+            logger.exception(
+                "Failed marking signup seed eligibility user_id=%s", user_id
+            )
         auth.login_user(user_id)
         user = auth.get_current_user()
 
