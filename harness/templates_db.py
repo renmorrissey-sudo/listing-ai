@@ -12,8 +12,9 @@ State machine (enforced here, server-side):
     disallowed.
 
 Only status 'approved' templates are ever usable, and only for their
-own tenant and channel. The III-4 deterministic texts stay OUT of
-this store (no seed rows in migration 049).
+own tenant and channel. Migration 049 created the store with no seed
+rows; successful new signups now receive the approved starter library
+defined below (existing tenants are never backfilled).
 
 Slot allowlist (fixed; a body slot outside it is rejected at
 creation/edit time): lead_name, agent_name, brokerage_name,
@@ -56,7 +57,77 @@ SLOT_ALLOWLIST = frozenset(
     }
 )
 
+# Approved starter library for successful NEW signups only. The copy is
+# product-approved verbatim; do not reword it here. Existing tenants are
+# never backfilled by the signup hook.
+SEED_TEMPLATES = (
+    {
+        "name": "Follow-up nudge",
+        "purpose": "follow-up",
+        "body": "Hi {lead_name}, just checking in!",
+    },
+    {
+        "name": "Buyer - Search Criteria",
+        "purpose": (
+            "Ask a buyer for their target area and must-haves before "
+            "sending listings."
+        ),
+        "body": (
+            "Hi {lead_name}, it's {agent_name}. What areas are you "
+            "considering, and what are your top two must-haves? That will "
+            "help me send homes worth a closer look."
+        ),
+    },
+    {
+        "name": "New lead intro",
+        "purpose": "new_lead_intro",
+        "body": (
+            "Hi {lead_name}, this is {agent_name} with {company_name}. "
+            "Thanks for reaching out about {property_interest} — what's "
+            "the best time for a quick call?"
+        ),
+    },
+    {
+        "name": "Appointment confirmation",
+        "purpose": "appointment_confirmation",
+        "body": (
+            "Hi {lead_name}, confirming our appointment "
+            "{appointment_time}. Reply YES to confirm, or let me know if "
+            "that time no longer works. — {agent_name}"
+        ),
+    },
+    {
+        "name": "Appointment reminder",
+        "purpose": "appointment_reminder",
+        "body": (
+            "Hi {lead_name}, a quick reminder about our appointment "
+            "{appointment_time}. Looking forward to it! — {agent_name}"
+        ),
+    },
+    {
+        "name": "Qualification check",
+        "purpose": "qualification",
+        "body": (
+            "Hi {lead_name}, quick question so I can find the right fit "
+            "— what's your ideal timeline for moving, and is there a "
+            "budget range I should keep in mind? — {agent_name}"
+        ),
+    },
+    {
+        "name": "Seller intro",
+        "purpose": "seller_intro",
+        "body": (
+            "Hi {lead_name}, this is {agent_name} with {brokerage_name}. "
+            "I'd love to hear about your home and what you're hoping for "
+            "on timing and price — when's a good time to talk?"
+        ),
+    },
+)
+
 _SLOT_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
+
+SEED_ELIGIBLE_ACTION = "message_templates_seed_eligible"
+SEEDED_ACTION = "message_templates_seeded"
 
 _UNKNOWN = "unknown"
 
@@ -188,6 +259,108 @@ def create_template(user_id, name, channel="sms", purpose="", body="",
         raise
     _record_transition(user_id, "message_template_created", template_id, name, "created")
     return get_template(user_id, template_id)
+
+
+def _has_audit_action(user_id, action):
+    with db.get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT 1 FROM harness_audit
+            WHERE user_id = ? AND action = ?
+            LIMIT 1
+            """,
+            (user_id, action),
+        ).fetchone()
+    return row is not None
+
+
+def mark_signup_seed_eligible(user_id):
+    """Durably mark a just-created signup account as seed-eligible.
+
+    The local account is created before Stripe Checkout, while the
+    templates are inserted only after the first subscription becomes
+    active/trialing. This audit marker is the durable distinction
+    between a post-feature new signup and every pre-existing tenant:
+    webhook ordering, incomplete-to-active progression, invoice-first
+    delivery, and local subscription sync races cannot erase it, and
+    existing tenants can never acquire it retroactively.
+    """
+    if _has_audit_action(user_id, SEED_ELIGIBLE_ACTION):
+        return False
+    record_audit(
+        user_id,
+        actor="system",
+        action=SEED_ELIGIBLE_ACTION,
+        tool="message_template",
+        target_type="message_template",
+        gate_reason="new signup account created",
+    )
+    return True
+
+
+def signup_seed_pending(user_id):
+    """True only for a marked new signup not yet seeded."""
+    return (
+        _has_audit_action(user_id, SEED_ELIGIBLE_ACTION)
+        and not _has_audit_action(user_id, SEEDED_ACTION)
+        and not list_templates(user_id)
+    )
+
+
+def seed_signup_templates(user_id):
+    """Insert the approved SMS starter library for a new signup.
+
+    Idempotent and race-safe: the tenant/name unique constraint plus
+    ``ON CONFLICT DO NOTHING`` means a duplicate Stripe webhook (or the
+    subscription-created and checkout-completed events arriving in
+    either order) cannot double-seed or fail the signup. Existing rows
+    with a seed name are left exactly as they are — this function never
+    overwrites an agent's edited/archived template.
+
+    Returns the number of seed rows inserted by this call.
+    """
+    now = _now_iso()
+    inserted = 0
+    with db.get_db() as conn:
+        for seed in SEED_TEMPLATES:
+            # Validate through the same server-side rules as agent-created
+            # templates, even though the seed copy is fixed in code.
+            body = _validate_body(seed["body"])
+            cur = conn.execute(
+                """
+                INSERT INTO harness_message_templates
+                    (user_id, name, channel, purpose, body, status,
+                     created_by, approved_by, approved_at,
+                     created_at, updated_at)
+                VALUES (?, ?, 'sms', ?, ?, 'approved', ?, ?, ?, ?, ?)
+                ON CONFLICT (user_id, name) DO NOTHING
+                """,
+                (
+                    user_id,
+                    seed["name"],
+                    seed["purpose"],
+                    body,
+                    user_id,
+                    user_id,
+                    now,
+                    now,
+                    now,
+                ),
+            )
+            if cur.rowcount and cur.rowcount > 0:
+                inserted += cur.rowcount
+    if inserted:
+        record_audit(
+            user_id,
+            actor="system",
+            action=SEEDED_ACTION,
+            tool="message_template",
+            target_type="message_template",
+            gate_reason=(
+                f"seeded {inserted} approved signup template(s)"
+            )[:AUDIT_REASON_CAP],
+        )
+    return inserted
 
 
 def get_template_by_name(user_id, name):
