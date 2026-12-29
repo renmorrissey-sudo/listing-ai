@@ -75,6 +75,7 @@ MIGRATION_MODULES = [
     "migrations.versions.050_phone_normalized_backfill",
     "migrations.versions.100_ensure_mock_calendar_connection_for_ren_tenant",
     "migrations.versions.101_reset_staging_admin_password",
+    "migrations.versions.102_staging_password_reset_token",
     "migrations.versions.099_assign_telnyx_platform_sender_to_ren_tenant",
 ]
 
