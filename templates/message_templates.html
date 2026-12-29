@@ -20,6 +20,13 @@
     .field textarea { min-height: 72px; }
     details.edit-form { margin-top: 12px; }
     details.edit-form summary { cursor: pointer; color: #2563eb; font-size: 13.5px; }
+    .template-instructions h3 { margin: 20px 0 8px; }
+    .template-instructions ol, .template-instructions ul { margin: 8px 0 0 20px; padding: 0; }
+    .template-instructions li { margin: 6px 0; }
+    .template-slot-table-wrap { overflow-x: auto; margin-top: 10px; }
+    .template-slot-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    .template-slot-table th, .template-slot-table td { border: 1px solid #e5edf7; padding: 8px 10px; text-align: left; vertical-align: top; }
+    .template-slot-table th { background: #f8fafc; }
   </style>
 </head>
 <body>
@@ -41,6 +48,46 @@
         {% endfor %}
       {% endif %}
     {% endwith %}
+
+    <div class="card template-instructions">
+      <h2 style="margin-top:0;">How to build a template</h2>
+      <p>A template is a message you've approved for your AI to send. The AI uses an approved template word for word, with the {slots} filled in for each lead — it never invents a template or presents invented text as approved. Only approved templates are ever used.</p>
+      <ol>
+        <li><strong>Name it</strong> for the situation it covers (e.g. "Follow-up nudge", "Appointment reminder").</li>
+        <li><strong>Pick the channel</strong> — SMS or voice.</li>
+        <li><strong>Write the purpose</strong> — a short note on when it's for (e.g. follow_up_no_reply).</li>
+        <li><strong>Write the body</strong> — keep it under 480 characters. Use {slots} for anything that changes per lead (names, times, interests). Write it the way you'd say it.</li>
+        <li><strong>Create it as a draft, then approve it.</strong> The AI can only use approved templates. Editing an approved template sends it back to draft — approve it again before the AI can use the new text.</li>
+      </ol>
+
+      <h3>Slots you can use</h3>
+      <div class="template-slot-table-wrap">
+        <table class="template-slot-table">
+          <thead>
+            <tr><th>Slot</th><th>What it fills in</th><th>When it's missing</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>{lead_name}</code></td><td>The lead's name</td><td>— (every lead has one)</td></tr>
+            <tr><td><code>{agent_name}</code></td><td>Your name, from your agent profile</td><td>Template isn't used — keep your profile up to date</td></tr>
+            <tr><td><code>{brokerage_name}</code></td><td>Your brokerage, from your agent profile</td><td>Template isn't used</td></tr>
+            <tr><td><code>{company_name}</code></td><td>Your company, from your agent profile</td><td>Template isn't used</td></tr>
+            <tr><td><code>{property_interest}</code></td><td>What the lead is interested in, from the lead record</td><td>Template isn't used for that lead</td></tr>
+            <tr><td><code>{appointment_time}</code></td><td>The appointment date and time</td><td>Only use in appointment messages — otherwise the template isn't used</td></tr>
+            <tr><td><code>{follow_up_reason}</code></td><td>Why this follow-up is being sent, filled in automatically (for example, that the lead hasn't replied)</td><td>Template isn't used</td></tr>
+            <tr><td><code>{qualification_budget}</code></td><td>The lead's budget, from qualification</td><td>Template isn't used if the budget is unknown</td></tr>
+            <tr><td><code>{qualification_timeline}</code></td><td>The lead's timeline, from qualification</td><td>Template isn't used if the timeline is unknown</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Only these 9 slots are allowed — anything else in {braces} is rejected when you save. If a slot has no value for a lead, the template is simply not used for that lead and the AI falls back to its own draft. So only use slots you're confident will be filled — don't put {appointment_time} in a general follow-up.</p>
+
+      <h3>Rules</h3>
+      <ul>
+        <li>Only approved templates are ever used, and only for your account and channel.</li>
+        <li>Editing an approved template resets it to draft. Approve it again before the AI can use the new text.</li>
+        <li>You can have up to 20 templates. Archive ones you no longer use — an archived template can go back to draft, but not straight to approved.</li>
+      </ul>
+    </div>
 
     <div class="card">
       <h2 style="margin-top:0;">New template</h2>
@@ -64,7 +111,6 @@
           <label for="body">Body (max {{ max_body_chars }} characters)</label>
           <textarea id="body" name="body" required maxlength="{{ max_body_chars }}" placeholder="Hi {lead_name}, just checking in!"></textarea>
         </div>
-        <p class="muted" style="font-size:12.5px;">Slots you may use: {% for slot in slot_allowlist %}<code>{{ '{' }}{{ slot }}{{ '}' }}</code>{% if not loop.last %}, {% endif %}{% endfor %}. A slot with no value for a lead is never filled — the template is simply not used for that lead.</p>
         <button class="btn" type="submit">Create draft template</button>
       </form>
     </div>
